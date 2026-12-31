@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Tools Demo | MONTYAZ</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;background:#f4f6f8;color:#1c2430;line-height:1.6}
+  main{max-width:960px;margin:auto;padding:24px 16px}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
+  h1{font-size:1.4rem}
+  button,.pick{font:inherit;cursor:pointer;border:1px solid #c9d1dc;background:#fff;border-radius:8px;padding:8px 14px}
+  button.primary{background:#1769e0;border-color:#1769e0;color:#fff}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  #drop{display:block;border:2px dashed #9fb0c6;border-radius:12px;background:#fff;text-align:center;padding:32px 12px;cursor:pointer}
+  #drop.over,#drop:focus-within{border-color:#1769e0;background:#eaf2ff}
+  #file{position:absolute;opacity:0;width:1px;height:1px}
+  .bar{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+  #status{min-height:1.6em;color:#8a4b00}
+  #pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+  .card{background:#fff;border:1px solid #dde3ea;border-radius:10px;padding:8px;text-align:center}
+  .thumb{height:170px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  canvas{max-width:130px;max-height:130px;transition:transform .2s;box-shadow:0 0 0 1px #ccc}
+  .name{font-size:.75rem;color:#5b6776;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:4px 0}
+</style>
+</head>
+<body>
+<main>
+  <header><h1 data-t="title"></h1><button id="lang" type="button"></button></header>
+  <label id="drop"><input id="file" type="file" accept="application/pdf" multiple><span data-t="drop"></span></label>
+  <p data-t="privacy"></p>
+  <div class="bar">
+    <button id="rotateAll" type="button" data-t="rotateAll" disabled></button>
+    <button id="clear" type="button" data-t="clear" disabled></button>
+    <button id="save" type="button" class="primary" data-t="save" disabled></button>
+  </div>
+  <p id="status" role="status"></p>
+  <div id="pages"></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const TEXT = {
+  ar: { title:'دمج وتدوير ملفات PDF', drop:'اسحب ملفات PDF هنا أو اضغط للاختيار', privacy:'ملفاتك تُعالج داخل متصفحك ولا تُرفع إلى أي خادم.',
+        rotateAll:'تدوير الكل', clear:'مسح', save:'دمج وتنزيل', rotate:'تدوير ↻', page:'صفحة', other:'English',
+        busy:'جارٍ المعالجة…', bad:'تعذر فتح الملف (تالف أو محمي أو ليس PDF): ', done:'تم تجهيز الملف.', fail:'حدث خطأ أثناء الدمج.' },
+  en: { title:'Merge & Rotate PDF', drop:'Drop PDF files here or click to choose', privacy:'Files are processed in your browser and never uploaded.',
+        rotateAll:'Rotate all', clear:'Clear', save:'Merge & download', rotate:'Rotate ↻', page:'Page', other:'العربية',
+        busy:'Working…', bad:'Could not open (damaged, protected or not a PDF): ', done:'Your file is ready.', fail:'Merging failed.' }
+};
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+const $ = id => document.getElementById(id);
+let lang = 'ar';
+let pages = [];   // { doc, index, name, turn, el }
+let busy = false;
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.querySelectorAll('[data-t]').forEach(e => e.textContent = TEXT[lang][e.dataset.t]);
+  $('lang').textContent = TEXT[lang].other;
+  pages.forEach(label);
+  $('status').textContent = '';
+}
+
+function label(p) {
+  p.el.querySelector('.name').textContent = `${p.name} - ${TEXT[lang].page} ${p.index + 1}`;
+  p.el.querySelector('button').textContent = TEXT[lang].rotate;
+}
+
+function setBusy(value) {
+  busy = value;
+  for (const id of ['rotateAll', 'clear', 'save']) $(id).disabled = busy || !pages.length;
+  $('file').disabled = busy;
+}
+
+function rotate(p) {
+  p.turn = (p.turn + 90) % 360;
+  p.el.querySelector('canvas').style.transform = `rotate(${p.turn}deg)`;
+}
+
+async function addFiles(files) {
+  if (busy) return;
+  setBusy(true);
+  $('status').textContent = TEXT[lang].busy;
+  const failed = [];
+  for (const file of files) {
+    try {
+      const bytes = await file.arrayBuffer();
+      const doc = await PDFLib.PDFDocument.load(bytes);
+      const view = await pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)), isEvalSupported: false }).promise;
+      for (let i = 0; i < view.numPages; i++) {
+        const page = await view.getPage(i + 1);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: 260 / Math.max(base.width, base.height) });
+        const el = document.createElement('div');
+        el.className = 'card';
+        el.innerHTML = '<div class="thumb"><canvas></canvas></div><div class="name"></div><button type="button"></button>';
+        const canvas = el.querySelector('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        const item = { doc, index: i, name: file.name, turn: 0, el };
+        el.querySelector('button').onclick = () => rotate(item);
+        pages.push(item);
+        label(item);
+        $('pages').appendChild(el);
+      }
+      await view.destroy();
+    } catch (err) {
+      console.error(err);
+      failed.push(file.name);
+    }
+  }
+  $('status').textContent = failed.length ? TEXT[lang].bad + failed.join(', ') : '';
+  setBusy(false);
+}
+
+async function save() {
+  setBusy(true);
+  $('status').textContent = TEXT[lang].busy;
+  try {
+    const out = await PDFLib.PDFDocument.create();
+    for (const p of pages) {
+      const [copy] = await out.copyPages(p.doc, [p.index]);
+      copy.setRotation(PDFLib.degrees((copy.getRotation().angle + p.turn) % 360));
+      out.addPage(copy);
+    }
+    const url = URL.createObjectURL(new Blob([await out.save()], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'merged.pdf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    $('status').textContent = TEXT[lang].done;
+  } catch (err) {
+    console.error(err);
+    $('status').textContent = TEXT[lang].fail;
+  }
+  setBusy(false);
+}
+
+$('file').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); };
+$('drop').ondragleave = () => $('drop').classList.remove('over');
+$('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); addFiles([...e.dataTransfer.files]); };
+$('rotateAll').onclick = () => pages.forEach(rotate);
+$('clear').onclick = () => { pages = []; $('pages').textContent = ''; $('status').textContent = ''; setBusy(false); };
+$('save').onclick = save;
+$('lang').onclick = (() => { lang = lang === 'ar' ? 'en' : 'ar'; applyLang(); });
+applyLang();
+</script>
+</body>
+</html>
